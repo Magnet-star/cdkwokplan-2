@@ -1,6 +1,7 @@
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { format, parseISO, addDays } from "date-fns";
+import type { PdfSignature } from "@/lib/pdf-signature";
 
 export interface WorkPlanItemPDF {
   activity_date: string;
@@ -21,7 +22,7 @@ export interface WorkPlanPDFData {
   departmentName: string;
   hodPosition?: string | null;
   items: WorkPlanItemPDF[];
-  diocesanSecretaryName: string;
+  pdfSignature: PdfSignature;
 }
 
 const DIOCESE = "Catholic Diocese of Kitale";
@@ -150,7 +151,7 @@ export function downloadWorkPlanPDF(plan: WorkPlanPDFData) {
   };
 
   sigBlock(leftX, "Prepared By", "HOD Name", plan.hodName);
-  sigBlock(rightX, "Approved By", "Diocesan Secretary", plan.diocesanSecretaryName);
+  sigBlock(rightX, "Approved By", plan.pdfSignature.roleLabel, plan.pdfSignature.name);
 
   // Footer
   const pageCount = (doc as any).internal.getNumberOfPages();

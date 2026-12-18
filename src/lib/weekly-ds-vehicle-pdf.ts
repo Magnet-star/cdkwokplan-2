@@ -1,6 +1,7 @@
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { format, parseISO } from "date-fns";
+import type { PdfSignature } from "@/lib/pdf-signature";
 
 export interface DSWeeklyVRRow {
   department: string;
@@ -29,7 +30,7 @@ export function buildDSWeeklyVehicleRequestsPDF(
   rows: DSWeeklyVRRow[],
   weekStartISO: string,
   weekEndISO: string,
-  diocesanSecretaryName: string,
+  pdfSignature: PdfSignature,
 ): { doc: jsPDF; filename: string } {
   const doc = new jsPDF({ orientation: "landscape" });
   const pageW = doc.internal.pageSize.getWidth();
@@ -43,7 +44,7 @@ export function buildDSWeeklyVehicleRequestsPDF(
   doc.setFont("times", "bold"); doc.setFontSize(18);
   doc.text("Catholic Diocese of Kitale", 14, 14);
   doc.setFont("times", "normal"); doc.setFontSize(11);
-  doc.text("Office of the Diocesan Secretary - Weekly Vehicle Requests", 14, 22);
+  doc.text(`Office of the ${pdfSignature.roleLabel} - Weekly Vehicle Requests`, 14, 22);
 
   doc.setTextColor(0, 0, 0);
   let y = 40;
@@ -100,9 +101,9 @@ export function buildDSWeeklyVehicleRequestsPDF(
   doc.setDrawColor(120);
   doc.line(14, signY, 110, signY);
   doc.setFont("helvetica", "bold"); doc.setFontSize(10);
-  doc.text(diocesanSecretaryName, 14, signY + 5);
+  doc.text(pdfSignature.name, 14, signY + 5);
   doc.setFont("helvetica", "bold"); doc.setFontSize(9); doc.setTextColor(0);
-  doc.text("Diocesan Secretary - Authorized", 14, signY + 10);
+  doc.text(`${pdfSignature.roleLabel} - Authorized`, 14, signY + 10);
 
   doc.setTextColor(0, 0, 0);
   doc.setFont("helvetica", "bold"); doc.setFontSize(9);
@@ -120,8 +121,13 @@ export function downloadDSWeeklyVehicleRequestsPDF(
   rows: DSWeeklyVRRow[],
   weekStartISO: string,
   weekEndISO: string,
-  diocesanSecretaryName: string,
+  pdfSignature: PdfSignature,
 ) {
-  const { doc, filename } = buildDSWeeklyVehicleRequestsPDF(rows, weekStartISO, weekEndISO, diocesanSecretaryName);
+  const { doc, filename } = buildDSWeeklyVehicleRequestsPDF(
+    rows,
+    weekStartISO,
+    weekEndISO,
+    pdfSignature,
+  );
   doc.save(filename);
 }

@@ -15,7 +15,7 @@ import { format, startOfWeek, addDays, parseISO } from "date-fns";
 import { toast } from "sonner";
 import { Plus, Trash2, ChevronLeft, ChevronRight, Download } from "lucide-react";
 import { downloadWorkPlanPDF } from "@/lib/work-plan-pdf";
-import { getDiocesanSecretaryName } from "@/lib/diocesan-secretary.functions";
+import { getPdfSignature } from "@/lib/diocesan-secretary.functions";
 
 export const Route = createFileRoute("/_authenticated/work-plans")({
   component: WorkPlansPage,
@@ -44,7 +44,7 @@ interface Plan {
 
 function WorkPlansPage() {
   const { user, profile } = useAuth();
-  const getSecretaryNameFn = useServerFn(getDiocesanSecretaryName);
+  const getPdfSignatureFn = useServerFn(getPdfSignature);
   const [weekStart, setWeekStart] = useState(() => startOfWeek(new Date(), { weekStartsOn: 1 }));
   const [plan, setPlan] = useState<Plan | null>(null);
   const [items, setItems] = useState<Item[]>([]);
@@ -178,7 +178,7 @@ function WorkPlansPage() {
       departmentName = (d as any)?.name ?? "—";
     }
     try {
-      const diocesanSecretaryName = await getSecretaryNameFn();
+      const pdfSignature = await getPdfSignatureFn();
       downloadWorkPlanPDF({
         weekStartDate: plan.week_start_date,
         status: plan.status,
@@ -187,7 +187,7 @@ function WorkPlansPage() {
         hodName: profile?.full_name ?? plan.signature ?? "",
         hodPosition: profile?.position ?? null,
         departmentName,
-        diocesanSecretaryName,
+        pdfSignature,
         items: items.map((it) => ({
           activity_date: it.activity_date,
           activity: it.activity,

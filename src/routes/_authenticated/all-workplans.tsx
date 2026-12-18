@@ -13,7 +13,7 @@ import {
   downloadAllDepartmentsWorkPlansPDF,
   type DeptWorkPlanPDF,
 } from "@/lib/all-workplans-pdf";
-import { getDiocesanSecretaryName } from "@/lib/diocesan-secretary.functions";
+import { getPdfSignature } from "@/lib/diocesan-secretary.functions";
 
 export const Route = createFileRoute("/_authenticated/all-workplans")({
   component: AllWorkPlansPage,
@@ -31,7 +31,7 @@ interface WPRow {
 
 function AllWorkPlansPage() {
   const { canViewAll } = useAuth();
-  const getSecretaryNameFn = useServerFn(getDiocesanSecretaryName);
+  const getPdfSignatureFn = useServerFn(getPdfSignature);
   const [departments, setDepartments] = useState<Record<string, string>>({});
   const [plans, setPlans] = useState<DeptWorkPlanPDF[]>([]);
   const [loading, setLoading] = useState(true);
@@ -128,8 +128,8 @@ function AllWorkPlansPage() {
       return;
     }
     try {
-      const diocesanSecretaryName = await getSecretaryNameFn();
-      downloadAllDepartmentsWorkPlansPDF(plans, currentWeekStart, diocesanSecretaryName);
+      const pdfSignature = await getPdfSignatureFn();
+      downloadAllDepartmentsWorkPlansPDF(plans, currentWeekStart, pdfSignature);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to download PDF");
     }

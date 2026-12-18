@@ -10,7 +10,35 @@ const CreateUserSchema = z.object({
   departmentId: z.string().uuid().nullable().optional(),
   position: z.string().trim().max(120).optional().nullable(),
   phone: z.string().trim().max(40).optional().nullable(),
-  roles: z.array(z.enum(["super_admin", "administrator", "hod", "staff", "driver", "finance_admin", "vicar_general", "procurator", "bishop", "diocesan_secretary"])).min(1).max(10),
+  roles: z
+    .array(
+      z.enum([
+        "super_admin",
+        "administrator",
+        "hod",
+        "staff",
+        "driver",
+        "finance_admin",
+        "vicar_general",
+        "procurator",
+        "bishop",
+        "diocesan_secretary",
+        "human_resource_officer",
+      ]),
+    )
+    .min(1)
+    .max(11),
+}).superRefine((data, ctx) => {
+  const signatureRoles = data.roles.filter(
+    (role) => role === "diocesan_secretary" || role === "human_resource_officer",
+  );
+  if (signatureRoles.length > 1) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["roles"],
+      message: "Choose only one PDF signature role",
+    });
+  }
 });
 
 
@@ -52,6 +80,16 @@ export const adminCreateUser = createServerFn({ method: "POST" })
 
     // Replace default 'staff' role with requested roles
     await supabaseAdmin.from("user_roles").delete().eq("user_id", newUserId);
+    if (
+      data.roles.includes("diocesan_secretary") ||
+      data.roles.includes("human_resource_officer")
+    ) {
+      const { error: signatureRoleError } = await supabaseAdmin
+        .from("user_roles")
+        .delete()
+        .in("role", ["diocesan_secretary", "human_resource_officer"]);
+      if (signatureRoleError) throw new Error(signatureRoleError.message);
+    }
     const roleRowsToInsert = data.roles.map((role) => ({ user_id: newUserId, role }));
     const { error: rolesErr } = await supabaseAdmin.from("user_roles").insert(roleRowsToInsert);
     if (rolesErr) throw new Error(rolesErr.message);

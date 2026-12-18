@@ -1,6 +1,7 @@
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { format, parseISO } from "date-fns";
+import type { PdfSignature } from "@/lib/pdf-signature";
 
 export interface VehicleRequestPDF {
   id: string;
@@ -21,6 +22,10 @@ export interface VehicleRequester {
   departmentName?: string | null;
   position?: string | null;
   hodName?: string | null;
+}
+
+export interface VehicleRequestPDFSummaryRow extends VehicleRequestPDF {
+  requester: VehicleRequester;
 }
 
 // Split a stored "Start -> Destination" string into parts.
@@ -44,7 +49,11 @@ function sanitize(value: string): string {
     .replace(/\u2022/g, "*");
 }
 
-export function downloadVehicleRequestPDF(req: VehicleRequestPDF, requester: VehicleRequester, diocesanSecretaryName: string) {
+export function downloadVehicleRequestPDF(
+  req: VehicleRequestPDF,
+  requester: VehicleRequester,
+  pdfSignature: PdfSignature,
+) {
   const doc = new jsPDF({ orientation: "landscape" });
   const pageW = doc.internal.pageSize.getWidth();
 
@@ -109,10 +118,10 @@ export function downloadVehicleRequestPDF(req: VehicleRequestPDF, requester: Veh
   doc.line(pageW - 90, y, pageW - 14, y);
   doc.setFont("helvetica", "bold"); doc.setFontSize(9);
   doc.text(sanitize(requester.hodName ?? "-"), 14, y + 5);
-  doc.text(diocesanSecretaryName, pageW - 90, y + 5);
+  doc.text(pdfSignature.name, pageW - 90, y + 5);
   doc.setFont("helvetica", "bold"); doc.setFontSize(8); doc.setTextColor(0);
   doc.text(`HOD - ${requester.departmentName ?? "Department"}`, 14, y + 10);
-  doc.text("Diocesan Secretary", pageW - 90, y + 10);
+  doc.text(pdfSignature.roleLabel, pageW - 90, y + 10);
 
   doc.setFontSize(8); doc.setTextColor(60);
   doc.text(`Generated ${format(new Date(), "PPp")}`, 14, doc.internal.pageSize.getHeight() - 8);
@@ -121,14 +130,63 @@ export function downloadVehicleRequestPDF(req: VehicleRequestPDF, requester: Veh
   doc.save(filename);
 }
 
+export function downloadVehicleRequestsPDF(
+  requests: VehicleRequestPDFSummaryRow[],
+  pdfSignature: PdfSignature,
+) {
+  if (requests.length === 0) return;
+
+  const doc = new jsPDF({ orientation: "landscape" });
+  const pageW = doc.internal.pageSize.getWidth();
+  doc.setFillColor(102, 0, 0);
+  doc.rect(0, 0, pageW, 30, "F");
+  doc.setTextColor(255, 255, 255);
+  doc.setFont("times", "bold");
+  doc.setFontSize(18);
+  doc.text("Catholic Diocese of Kitale", 14, 14);
+  doc.setFont("times", "normal");
+  doc.setFontSize(11);
+  doc.text("Secretariat - Vehicle Requests Summary", 14, 22);
+
+  doc.setTextColor(0, 0, 0);
+  autoTable(doc, {
+    startY: 40,
+    head: [["Requester", "Department", "Date", "Route", "Passengers", "Purpose", "Status"]],
+    body: requests.map((r) => {
+      const { start, end } = splitRoute(r.destination);
+      return [
+        r.requester.fullName,
+        r.requester.departmentName ?? "-",
+        format(parseISO(r.date_needed), "MMM d, yyyy"),
+        `${start ? `${start} -> ` : ""}${end || "-"}`,
+        String(r.passengers ?? 1),
+        sanitize(r.purpose),
+        r.status.toUpperCase(),
+      ];
+    }),
+    styles: { fontSize: 8, cellPadding: 3, valign: "top", textColor: [0, 0, 0] },
+    headStyles: { fillColor: [102, 0, 0], textColor: 255 },
+    margin: { left: 14, right: 14 },
+  });
+
+  const pageH = doc.internal.pageSize.getHeight();
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8);
+  doc.setTextColor(60);
+  doc.text(pdfSignature.name, pageW - 14, pageH - 12, { align: "right" });
+  doc.text(pdfSignature.roleLabel, pageW - 14, pageH - 8, { align: "right" });
+  doc.text(`Generated ${format(new Date(), "PPp")} · ${requests.length} request${requests.length === 1 ? "" : "s"}`, 14, pageH - 8);
+  doc.save(`Vehicle_Requests_${format(new Date(), "yyyy-MM-dd")}.pdf`);
+}
+
 export function downloadWeeklyVehicleRequestPDF(
   reqs: VehicleRequestPDF[],
   requester: VehicleRequester,
   weekStartISO: string,
-  diocesanSecretaryName: string,
+  pdfSignature: PdfSignature,
 ) {
   if (reqs.length === 0) return;
-  if (reqs.length === 1) return downloadVehicleRequestPDF(reqs[0], requester, diocesanSecretaryName);
+  if (reqs.length === 1) return downloadVehicleRequestPDF(reqs[0], requester, pdfSignature);
 
   const sorted = [...reqs].sort((a, b) => a.date_needed.localeCompare(b.date_needed));
   const doc = new jsPDF({ orientation: "landscape" });
@@ -226,10 +284,10 @@ export function downloadWeeklyVehicleRequestPDF(
   doc.line(pageW - 90, signY, pageW - 14, signY);
   doc.setFont("helvetica", "bold"); doc.setFontSize(9);
   doc.text(sanitize(requester.hodName ?? "-"), 14, signY + 5);
-  doc.text(diocesanSecretaryName, pageW - 90, signY + 5);
+  doc.text(pdfSignature.name, pageW - 90, signY + 5);
   doc.setFont("helvetica", "bold"); doc.setFontSize(8); doc.setTextColor(0);
   doc.text(`HOD - ${requester.departmentName ?? "Department"}`, 14, signY + 10);
-  doc.text("Diocesan Secretary", pageW - 90, signY + 10);
+  doc.text(pdfSignature.roleLabel, pageW - 90, signY + 10);
 
   doc.setFontSize(8); doc.setTextColor(60);
   doc.text(`Generated ${format(new Date(), "PPp")}`, 14, pageH - 8);

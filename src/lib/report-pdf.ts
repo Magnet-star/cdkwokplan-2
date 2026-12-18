@@ -2,6 +2,7 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { format, parseISO, endOfMonth, startOfMonth, startOfWeek, endOfWeek, addDays } from "date-fns";
 import { supabase } from "@/integrations/supabase/client";
+import type { PdfSignature } from "@/lib/pdf-signature";
 
 export interface ReportTarget {
   userId: string;
@@ -27,7 +28,11 @@ function rangeFor(period: ReportPeriod): { start: Date; end: Date; label: string
   return { start, end, label: `Week of ${format(start, "MMM d, yyyy")} – ${format(end, "MMM d, yyyy")}`, filename: `Weekly_Report_${format(start, "yyyy-MM-dd")}` };
 }
 
-export async function generateReportPDF(target: ReportTarget, period: ReportPeriod, diocesanSecretaryName: string) {
+export async function generateReportPDF(
+  target: ReportTarget,
+  period: ReportPeriod,
+  pdfSignature: PdfSignature,
+) {
   const { start, end, label, filename } = rangeFor(period);
   const startStr = format(start, "yyyy-MM-dd");
   const endStr = format(end, "yyyy-MM-dd");
@@ -292,10 +297,10 @@ export async function generateReportPDF(target: ReportTarget, period: ReportPeri
   doc.line(pageW - 90, sigY, pageW - 14, sigY);
   doc.setFont("helvetica", "bold"); doc.setFontSize(10);
   doc.text(target.hodName ?? "—", 14, sigY + 5);
-  doc.text(diocesanSecretaryName, pageW - 90, sigY + 5);
+  doc.text(pdfSignature.name, pageW - 90, sigY + 5);
   doc.setFont("helvetica", "bold"); doc.setFontSize(8); doc.setTextColor(0);
   doc.text(`HOD — ${target.departmentName ?? "Department"}`, 14, sigY + 10);
-  doc.text("Diocesan Secretary", pageW - 90, sigY + 10);
+  doc.text(pdfSignature.roleLabel, pageW - 90, sigY + 10);
 
   const pages = doc.getNumberOfPages();
   for (let i = 1; i <= pages; i++) {
@@ -308,12 +313,21 @@ export async function generateReportPDF(target: ReportTarget, period: ReportPeri
 }
 
 // Backwards compatible wrapper
-export async function generateMonthlyReportPDF(target: ReportTarget, year: number, monthIdx0: number, diocesanSecretaryName: string) {
-  return generateReportPDF(target, { kind: "monthly", year, monthIdx0 }, diocesanSecretaryName);
+export async function generateMonthlyReportPDF(
+  target: ReportTarget,
+  year: number,
+  monthIdx0: number,
+  pdfSignature: PdfSignature,
+) {
+  return generateReportPDF(target, { kind: "monthly", year, monthIdx0 }, pdfSignature);
 }
 
-export async function generateWeeklyReportPDF(target: ReportTarget, weekStart: Date, diocesanSecretaryName: string) {
-  return generateReportPDF(target, { kind: "weekly", weekStart }, diocesanSecretaryName);
+export async function generateWeeklyReportPDF(
+  target: ReportTarget,
+  weekStart: Date,
+  pdfSignature: PdfSignature,
+) {
+  return generateReportPDF(target, { kind: "weekly", weekStart }, pdfSignature);
 }
 
 // silence unused import in some builds

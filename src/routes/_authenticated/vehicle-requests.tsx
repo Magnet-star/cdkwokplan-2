@@ -11,19 +11,25 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { format, startOfWeek, endOfWeek, parseISO, addDays } from "date-fns";
 import { toast } from "sonner";
-import { Car, Plus, Download, Trash2, ChevronDown, ChevronRight, ChevronLeft, FolderOpen, CalendarDays, Pencil } from "lucide-react";
+import { Car, Plus, Download, Trash2, ChevronDown, ChevronRight, ChevronLeft, FolderOpen, CalendarDays, Pencil, Search } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { downloadVehicleRequestPDF, downloadWeeklyVehicleRequestPDF } from "@/lib/vehicle-request-pdf";
+import {
+  downloadVehicleRequestPDF,
+  downloadVehicleRequestsPDF,
+  downloadWeeklyVehicleRequestPDF,
+  type VehicleRequestPDFSummaryRow,
+} from "@/lib/vehicle-request-pdf";
 import { downloadDSWeeklyVehicleRequestsPDF, buildDSWeeklyVehicleRequestsPDF, type DSWeeklyVRRow } from "@/lib/weekly-ds-vehicle-pdf";
-import { getDiocesanSecretaryName } from "@/lib/diocesan-secretary.functions";
+import { getPdfSignature } from "@/lib/diocesan-secretary.functions";
+import type { PdfSignature } from "@/lib/pdf-signature";
 
-async function downloadWithSecretaryName(
-  getName: () => Promise<string>,
-  download: (name: string) => void,
+async function downloadWithPdfSignature(
+  getSignature: () => Promise<PdfSignature>,
+  download: (signature: PdfSignature) => void,
 ) {
   try {
-    download(await getName());
+    download(await getSignature());
   } catch (error) {
     toast.error(error instanceof Error ? error.message : "Failed to download PDF");
   }
@@ -96,7 +102,7 @@ interface VR {
 
 function VehicleRequestsPage() {
   const { user, profile } = useAuth();
-  const getSecretaryNameFn = useServerFn(getDiocesanSecretaryName);
+  const getPdfSignatureFn = useServerFn(getPdfSignature);
   const [list, setList] = useState<VR[]>([]);
   const [deptName, setDeptName] = useState<string | null>(null);
   const [hodName, setHodName] = useState<string | null>(null);
@@ -323,7 +329,7 @@ function VehicleRequestsPage() {
                           <Pencil className="mr-1 h-4 w-4" />Edit
                         </Button>
                       )}
-                      <Button size="sm" variant="outline" onClick={() => downloadWithSecretaryName(getSecretaryNameFn, (name) => downloadVehicleRequestPDF(r, meta, name))}>
+                      <Button size="sm" variant="outline" onClick={() => downloadWithPdfSignature(getPdfSignatureFn, (signature) => downloadVehicleRequestPDF(r, meta, signature))}>
                         <Download className="mr-1 h-4 w-4" />Download PDF
                       </Button>
                     </div>
@@ -378,7 +384,7 @@ function VehicleRequestsPage() {
                     </div>
                   )}
                   <div className="flex justify-end">
-                    <Button size="sm" variant="outline" onClick={() => downloadWithSecretaryName(getSecretaryNameFn, (name) => downloadWeeklyVehicleRequestPDF(g.items, meta, g.weekStart, name))}>
+                    <Button size="sm" variant="outline" onClick={() => downloadWithPdfSignature(getPdfSignatureFn, (signature) => downloadWeeklyVehicleRequestPDF(g.items, meta, g.weekStart, signature))}>
                       <Download className="mr-1 h-4 w-4" />Download weekly form
                     </Button>
                   </div>
@@ -489,6 +495,28 @@ interface DSRow {
   assigned_driver: string | null;
 }
 
+const VEHICLE_REQUEST_PAGE_SIZE = 1000;
+
+async function fetchAllVehicleRequests(): Promise<DSRow[]> {
+  const rows: DSRow[] = [];
+  let from = 0;
+
+  while (true) {
+    const { data, error } = await supabase
+      .from("vehicle_requests")
+      .select("id,user_id,department_id,week_start_date,date_needed,time_from,time_to,destination,purpose,passengers,status,created_at,assigned_vehicle,assigned_driver")
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: true })
+      .range(from, from + VEHICLE_REQUEST_PAGE_SIZE - 1);
+
+    if (error) throw error;
+    const page = (data as DSRow[]) ?? [];
+    rows.push(...page);
+    if (page.length < VEHICLE_REQUEST_PAGE_SIZE) return rows;
+    from += VEHICLE_REQUEST_PAGE_SIZE;
+  }
+}
+
 function splitRoute(value: string): { start: string; end: string } {
   const cleaned = (value || "").replace(/\u2192/g, "->");
   const parts = cleaned.split(/\s*->\s*/);
@@ -511,6 +539,7 @@ interface DriverOption { id: string; full_name: string }
 
 function DSWeeklyVehicleRequestsView() {
   const { isSuperAdmin } = useAuth();
+  const getPdfSignatureFn = useServerFn(getPdfSignature);
   const [rows, setRows] = useState<DSRow[]>([]);
   const [departments, setDepartments] = useState<Record<string, string>>({});
   const [vehicles, setVehicles] = useState<FleetVehicle[]>([]);
@@ -521,6 +550,11 @@ function DSWeeklyVehicleRequestsView() {
   const [editingRow, setEditingRow] = useState<DSRow | null>(null);
   const [editRowForm, setEditRowForm] = useState<TripRow | null>(null);
   const [editRowBusy, setEditRowBusy] = useState(false);
+  const [searchText, setSearchText] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | DSRow["status"]>("all");
+  const [departmentFilter, setDepartmentFilter] = useState("all");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
 
 
 
@@ -528,30 +562,37 @@ function DSWeeklyVehicleRequestsView() {
   useEffect(() => {
     (async () => {
       setLoading(true);
-      const [{ data: vr }, { data: depts }, { data: veh }, { data: driverRoles }] = await Promise.all([
-        supabase
-          .from("vehicle_requests")
-          .select("id,user_id,department_id,week_start_date,date_needed,time_from,time_to,destination,purpose,passengers,status,created_at,assigned_vehicle,assigned_driver")
-          .order("date_needed", { ascending: false }),
-        supabase.from("departments").select("id,name"),
-        supabase.from("vehicles").select("id,registration,make_model").eq("active", true).order("registration"),
-        supabase.from("user_roles").select("user_id").eq("role", "driver"),
-      ]);
-      setRows((vr as DSRow[]) ?? []);
-      const map: Record<string, string> = {};
-      (depts ?? []).forEach((d: any) => { map[d.id] = d.name; });
-      setDepartments(map);
-      setVehicles((veh as FleetVehicle[]) ?? []);
-      const driverIds = (driverRoles ?? []).map((r: any) => r.user_id);
-      if (driverIds.length > 0) {
-        const { data: dProfiles } = await supabase
-          .from("profiles")
-          .select("id,full_name")
-          .in("id", driverIds)
-          .order("full_name");
-        setDrivers((dProfiles as DriverOption[]) ?? []);
-      } else setDrivers([]);
-      setLoading(false);
+      try {
+        const [vr, deptsResult, vehResult, driverRolesResult] = await Promise.all([
+          fetchAllVehicleRequests(),
+          supabase.from("departments").select("id,name"),
+          supabase.from("vehicles").select("id,registration,make_model").eq("active", true).order("registration"),
+          supabase.from("user_roles").select("user_id").eq("role", "driver"),
+        ]);
+        if (deptsResult.error) throw deptsResult.error;
+        if (vehResult.error) throw vehResult.error;
+        if (driverRolesResult.error) throw driverRolesResult.error;
+
+        setRows(vr);
+        const map: Record<string, string> = {};
+        ((deptsResult.data ?? []) as { id: string; name: string }[]).forEach((d) => { map[d.id] = d.name; });
+        setDepartments(map);
+        setVehicles((vehResult.data as FleetVehicle[]) ?? []);
+        const driverIds = ((driverRolesResult.data ?? []) as { user_id: string }[]).map((r) => r.user_id);
+        if (driverIds.length > 0) {
+          const { data: dProfiles, error } = await supabase
+            .from("profiles")
+            .select("id,full_name")
+            .in("id", driverIds)
+            .order("full_name");
+          if (error) throw error;
+          setDrivers((dProfiles as DriverOption[]) ?? []);
+        } else setDrivers([]);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Failed to load vehicle requests");
+      } finally {
+        setLoading(false);
+      }
     })();
   }, [savedRefresh]);
 
@@ -568,10 +609,70 @@ function DSWeeklyVehicleRequestsView() {
     setSelectedWeekStart(format(next, "yyyy-MM-dd"));
   };
 
+  const filteredRows = useMemo(() => {
+    const query = searchText.trim().toLowerCase();
+    return rows.filter((r) => {
+      const department = departments[r.department_id ?? ""] ?? "";
+      const searchable = [
+        department,
+        r.destination,
+        r.purpose,
+        r.status,
+        r.assigned_vehicle,
+        r.assigned_driver,
+        r.date_needed,
+      ].filter(Boolean).join(" ").toLowerCase();
+
+      if (query && !searchable.includes(query)) return false;
+      if (statusFilter !== "all" && r.status !== statusFilter) return false;
+      if (departmentFilter !== "all" && r.department_id !== departmentFilter) return false;
+      if (dateFrom && r.date_needed < dateFrom) return false;
+      if (dateTo && r.date_needed > dateTo) return false;
+      return true;
+    });
+  }, [rows, departments, searchText, statusFilter, departmentFilter, dateFrom, dateTo]);
+
+  const filtersActive = searchText.trim() !== "" || statusFilter !== "all" || departmentFilter !== "all" || dateFrom !== "" || dateTo !== "";
+
+  const clearFilters = () => {
+    setSearchText("");
+    setStatusFilter("all");
+    setDepartmentFilter("all");
+    setDateFrom("");
+    setDateTo("");
+  };
+
+  const downloadFilteredPDF = () => {
+    if (filteredRows.length === 0) {
+      toast.error("No vehicle requests match the selected filters.");
+      return;
+    }
+    const pdfRows: VehicleRequestPDFSummaryRow[] = filteredRows.map((r) => ({
+      id: r.id,
+      date_needed: r.date_needed,
+      time_from: r.time_from,
+      time_to: r.time_to,
+      destination: r.destination,
+      purpose: r.purpose,
+      passengers: r.passengers,
+      status: r.status,
+      approver_notes: null,
+      approved_at: null,
+      created_at: r.created_at,
+      requester: {
+        fullName: departments[r.department_id ?? ""] ?? "—",
+        departmentName: null,
+      },
+    }));
+    downloadWithPdfSignature(getPdfSignatureFn, (signature) =>
+      downloadVehicleRequestsPDF(pdfRows, signature),
+    );
+  };
+
   // Group by week_start_date (fallback compute from date_needed)
   const grouped = useMemo(() => {
     const byWeek = new Map<string, DSRow[]>();
-    for (const r of rows) {
+    for (const r of filteredRows) {
       const wk = r.week_start_date ?? weekKey(parseISO(r.date_needed));
       const arr = byWeek.get(wk) ?? [];
       arr.push(r);
@@ -580,7 +681,7 @@ function DSWeeklyVehicleRequestsView() {
     return Array.from(byWeek.entries())
       .map(([wk, items]) => ({ weekStart: wk, items }))
       .sort((a, b) => b.weekStart.localeCompare(a.weekStart));
-  }, [rows]);
+  }, [filteredRows]);
 
   const currentWeek = grouped.find((g) => g.weekStart === currentWeekStart);
   const pastWeeks = grouped.filter((g) => g.weekStart !== todayWeekStart && g.weekStart < todayWeekStart);
@@ -711,6 +812,71 @@ function DSWeeklyVehicleRequestsView() {
       </div>
 
       {loading && <p className="text-sm text-muted-foreground">Loading…</p>}
+
+      <Card>
+        <CardContent className="grid gap-3 p-4 md:grid-cols-2 xl:grid-cols-5">
+          <div className="xl:col-span-2">
+            <Label htmlFor="vehicle-request-search" className="text-xs">Search requests</Label>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                id="vehicle-request-search"
+                className="pl-8"
+                placeholder="Department, route, purpose, status..."
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+              />
+            </div>
+          </div>
+          <div>
+            <Label className="text-xs">Status</Label>
+            <Select value={statusFilter} onValueChange={(value) => setStatusFilter(value as "all" | DSRow["status"])}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All statuses</SelectItem>
+                <SelectItem value="pending">Pending</SelectItem>
+                <SelectItem value="approved">Approved</SelectItem>
+                <SelectItem value="rejected">Rejected</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label className="text-xs">Department</Label>
+            <Select value={departmentFilter} onValueChange={setDepartmentFilter}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All departments</SelectItem>
+                {Object.entries(departments)
+                  .sort((a, b) => a[1].localeCompare(b[1]))
+                  .map(([id, name]) => (
+                    <SelectItem key={id} value={id}>{name}</SelectItem>
+                  ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <Label htmlFor="vehicle-request-date-from" className="text-xs">From date</Label>
+              <Input id="vehicle-request-date-from" type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+            </div>
+            <div>
+              <Label htmlFor="vehicle-request-date-to" className="text-xs">To date</Label>
+              <Input id="vehicle-request-date-to" type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-end gap-2 md:col-span-2 xl:col-span-5">
+            <span className="mr-auto text-xs text-muted-foreground">
+              {filteredRows.length} of {rows.length} request{rows.length === 1 ? "" : "s"}
+            </span>
+            {filtersActive && (
+              <Button variant="ghost" size="sm" onClick={clearFilters}>Clear filters</Button>
+            )}
+            <Button size="sm" variant="outline" disabled={filteredRows.length === 0} onClick={downloadFilteredPDF}>
+              <Download className="mr-1 h-4 w-4" />Download filtered PDF
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
 
       {/* Selected week */}
       <Card className="border-l-4 border-l-primary">
@@ -880,7 +1046,7 @@ function DSWeeklyVehicleRequestsView() {
         <Card>
           <CardContent className="flex flex-col items-center gap-2 py-12 text-center text-muted-foreground">
             <Car className="h-8 w-8" />
-            <p>No vehicle requests on record.</p>
+            <p>{rows.length === 0 ? "No vehicle requests on record." : "No vehicle requests match the selected filters."}</p>
           </CardContent>
         </Card>
       )}
@@ -977,7 +1143,7 @@ function PrepareWeeklyPdfDialog({
   existingPath?: string;
   onUploaded?: () => void;
 }) {
-  const getSecretaryNameFn = useServerFn(getDiocesanSecretaryName);
+  const getPdfSignatureFn = useServerFn(getPdfSignature);
   const [assignments, setAssignments] = useState<Record<string, { vehicle: string; driver: string }>>({});
   const [uploading, setUploading] = useState(false);
 
@@ -1043,8 +1209,13 @@ function PrepareWeeklyPdfDialog({
         if (upErr) toast.error(`Failed to save allocation: ${upErr.message}`);
       }
 
-      const diocesanSecretaryName = await getSecretaryNameFn();
-      const { doc, filename } = buildDSWeeklyVehicleRequestsPDF(rows, weekStart, weekEnd, diocesanSecretaryName);
+      const pdfSignature = await getPdfSignatureFn();
+      const { doc, filename } = buildDSWeeklyVehicleRequestsPDF(
+        rows,
+        weekStart,
+        weekEnd,
+        pdfSignature,
+      );
       doc.save(filename);
       const blob = doc.output("blob");
       const uploadPath = existingPath ?? `${weekStart}_to_${weekEnd}/${Date.now()}_${filename}`;
@@ -1367,6 +1538,27 @@ function SavedWeeklyPdfs({ refreshKey, onEdit, allowDelete }: { refreshKey: numb
     window.open(data.signedUrl, "_blank", "noopener,noreferrer");
   };
 
+  const downloadPdf = async (entry: SavedPdfEntry) => {
+    setBusy(entry.path);
+    const { data, error } = await supabase.storage
+      .from("weekly-vehicle-pdfs")
+      .download(entry.path);
+    setBusy(null);
+    if (error || !data) {
+      toast.error(error?.message ?? "Could not download PDF");
+      return;
+    }
+
+    const url = URL.createObjectURL(data);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = entry.name;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  };
+
   const removePdf = async (path: string) => {
     if (!confirm("Delete this saved PDF? Other super admins will lose access to it.")) return;
     setBusy(path);
@@ -1403,6 +1595,9 @@ function SavedWeeklyPdfs({ refreshKey, onEdit, allowDelete }: { refreshKey: numb
                 <div className="flex gap-2">
                   <Button size="sm" variant="outline" disabled={busy === e.path} onClick={() => openPdf(e.path)}>
                     <Download className="mr-1 h-3.5 w-3.5" />Open
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={busy === e.path} onClick={() => downloadPdf(e)}>
+                    <Download className="mr-1 h-3.5 w-3.5" />Download
                   </Button>
                   {onEdit && (
                     <Button size="sm" variant="outline" disabled={busy === e.path} onClick={() => onEdit(e.weekStart, e.weekEnd, e.path)}>

@@ -1,5 +1,5 @@
 import { createFileRoute, useSearch, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
 import { useServerFn } from "@tanstack/react-start";
@@ -45,10 +45,12 @@ import {
 } from "lucide-react";
 import {
   downloadVehicleRequestPDF,
+  downloadVehicleRequestsPDF,
   downloadWeeklyVehicleRequestPDF,
 } from "@/lib/vehicle-request-pdf";
 import { downloadWorkPlanPDF } from "@/lib/work-plan-pdf";
-import { getDiocesanSecretaryName } from "@/lib/diocesan-secretary.functions";
+import { getPdfSignature } from "@/lib/diocesan-secretary.functions";
+import type { PdfSignature } from "@/lib/pdf-signature";
 import { AttendanceLogPanel } from "@/components/AttendanceLogPanel";
 import { TimeGroupedList } from "@/components/TimeGroupedList";
 import { StorageUsagePanel } from "@/components/StorageUsagePanel";
@@ -72,16 +74,11 @@ type Role =
   | "vicar_general"
   | "procurator"
   | "bishop"
-  | "diocesan_secretary";
+  | "diocesan_secretary"
+  | "human_resource_officer";
 
-const BASE_ROLES: Role[] = [
-  "staff",
-  "driver",
-  "hod",
-  "administrator",
-  "super_admin",
-  "diocesan_secretary",
-];
+const BASE_ROLES: Role[] = ["staff", "driver", "hod", "administrator", "super_admin"];
+const PDF_SIGNATURE_ROLES: Role[] = ["diocesan_secretary", "human_resource_officer"];
 const FINANCE_ROLES: Role[] = ["finance_admin", "procurator", "vicar_general", "bishop"];
 const ROLE_LABEL: Record<Role, string> = {
   super_admin: "super admin",
@@ -94,16 +91,43 @@ const ROLE_LABEL: Record<Role, string> = {
   vicar_general: "Finance Authorizer — Vicar General",
   bishop: "Finance Authorizer — The Bishop",
   diocesan_secretary: "Diocesan Secretary",
+  human_resource_officer: "Human Resource Officer",
 };
 
-async function downloadWithSecretaryName(
-  getName: () => Promise<string>,
-  download: (name: string) => void,
+async function downloadWithPdfSignature(
+  getSignature: () => Promise<PdfSignature>,
+  download: (signature: PdfSignature) => void,
 ) {
   try {
-    download(await getName());
+    download(await getSignature());
   } catch (error) {
     toast.error(error instanceof Error ? error.message : "Failed to download PDF");
+  }
+}
+
+const VEHICLE_REQUEST_PAGE_SIZE = 1000;
+
+interface VehicleRequestRow {
+  id: string;
+  [key: string]: unknown;
+}
+
+async function fetchAllVehicleRequests(): Promise<VehicleRequestRow[]> {
+  const rows: VehicleRequestRow[] = [];
+  let from = 0;
+
+  while (true) {
+    const { data, error } = await supabase
+      .from("vehicle_requests")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .range(from, from + VEHICLE_REQUEST_PAGE_SIZE - 1);
+
+    if (error) throw error;
+    const page = (data as VehicleRequestRow[]) ?? [];
+    rows.push(...page);
+    if (page.length < VEHICLE_REQUEST_PAGE_SIZE) return rows;
+    from += VEHICLE_REQUEST_PAGE_SIZE;
   }
 }
 
@@ -134,6 +158,11 @@ function AdminPage() {
   const [users, setUsers] = useState<any[]>([]);
   const [rolesByUser, setRolesByUser] = useState<Record<string, Role[]>>({});
   const [vehicles, setVehicles] = useState<any[]>([]);
+  const [vehicleSearch, setVehicleSearch] = useState("");
+  const [vehicleStatus, setVehicleStatus] = useState("all");
+  const [vehicleDepartment, setVehicleDepartment] = useState("all");
+  const [vehicleFromDate, setVehicleFromDate] = useState("");
+  const [vehicleToDate, setVehicleToDate] = useState("");
   const [fleet, setFleet] = useState<any[]>([]);
   const [newVehicle, setNewVehicle] = useState({ registration: "", make_model: "", notes: "" });
   const [newDept, setNewDept] = useState({ name: "", description: "" });
@@ -172,36 +201,39 @@ function AdminPage() {
   const [plans, setPlans] = useState<any[]>([]);
 
   const load = async () => {
+    let result;
+    try {
+      result = await Promise.all([
+        supabase.from("departments").select("*").order("name"),
+        supabase
+          .from("profiles")
+          .select("id,full_name,email,phone,position,department_id")
+          .order("full_name"),
+        supabase.from("user_roles").select("user_id,role"),
+        fetchAllVehicleRequests(),
+        supabase.from("vehicles").select("*").order("registration"),
+        supabase.from("daily_logs").select("*").order("log_date", { ascending: false }).limit(100),
+        supabase
+          .from("work_plans")
+          .select("*")
+          .order("submitted_at", { ascending: false, nullsFirst: false })
+          .limit(100),
+        supabase.from("diocesan_events").select("*").order("event_date", { ascending: true }),
+      ]);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to load administration data");
+      return;
+    }
     const [
       { data: d },
       { data: u },
       { data: r },
-      { data: v },
+      v,
       { data: f },
       { data: l },
       { data: p },
       { data: ev },
-    ] = await Promise.all([
-      supabase.from("departments").select("*").order("name"),
-      supabase
-        .from("profiles")
-        .select("id,full_name,email,phone,position,department_id")
-        .order("full_name"),
-      supabase.from("user_roles").select("user_id,role"),
-      supabase
-        .from("vehicle_requests")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .limit(50),
-      supabase.from("vehicles").select("*").order("registration"),
-      supabase.from("daily_logs").select("*").order("log_date", { ascending: false }).limit(100),
-      supabase
-        .from("work_plans")
-        .select("*")
-        .order("submitted_at", { ascending: false, nullsFirst: false })
-        .limit(100),
-      supabase.from("diocesan_events").select("*").order("event_date", { ascending: true }),
-    ]);
+    ] = result;
     setDepts((d as any) ?? []);
     setUsers((u as any) ?? []);
     const map: Record<string, Role[]> = {};
@@ -209,7 +241,7 @@ function AdminPage() {
       (map[row.user_id] ||= []).push(row.role);
     });
     setRolesByUser(map);
-    setVehicles((v as any) ?? []);
+    setVehicles(v);
     setFleet((f as any) ?? []);
     setLogs((l as any) ?? []);
     setPlans((p as any) ?? []);
@@ -318,10 +350,28 @@ function AdminPage() {
 
   const toggleRole = async (userId: string, role: Role) => {
     const has = (rolesByUser[userId] ?? []).includes(role);
-    if (has) {
-      await supabase.from("user_roles").delete().eq("user_id", userId).eq("role", role);
+    let error: { message: string } | null = null;
+    if (PDF_SIGNATURE_ROLES.includes(role)) {
+      if (has) {
+        ({ error } = await supabase
+          .from("user_roles")
+          .delete()
+          .eq("user_id", userId)
+          .eq("role", role));
+      } else {
+        ({ error } = await supabase.from("user_roles").delete().in("role", PDF_SIGNATURE_ROLES));
+        if (!error) {
+          ({ error } = await supabase.from("user_roles").insert({ user_id: userId, role }));
+        }
+      }
     } else {
-      await supabase.from("user_roles").insert({ user_id: userId, role });
+      ({ error } = has
+        ? await supabase.from("user_roles").delete().eq("user_id", userId).eq("role", role)
+        : await supabase.from("user_roles").insert({ user_id: userId, role }));
+    }
+    if (error) {
+      toast.error(error.message);
+      return;
     }
     toast.success("Role updated");
     load();
@@ -434,10 +484,14 @@ function AdminPage() {
   };
 
   const toggleNewRole = (r: Role) => {
-    setNu((s) => ({
-      ...s,
-      roles: s.roles.includes(r) ? s.roles.filter((x) => x !== r) : [...s.roles, r],
-    }));
+    setNu((s) => {
+      const roles = s.roles.includes(r)
+        ? s.roles.filter((x) => x !== r)
+        : PDF_SIGNATURE_ROLES.includes(r)
+          ? [...s.roles.filter((x) => !PDF_SIGNATURE_ROLES.includes(x)), r]
+          : [...s.roles, r];
+      return { ...s, roles };
+    });
   };
 
   const deleteLog = async (id: string) => {
@@ -488,6 +542,59 @@ function AdminPage() {
       departmentName: dept?.name ?? null,
       hodName: hod?.full_name ?? null,
     };
+  };
+
+  const filteredVehicles = useMemo(() => {
+    const query = vehicleSearch.trim().toLowerCase();
+    return vehicles.filter((v) => {
+      const profile = users.find((u) => u.id === v.user_id);
+      const department = depts.find((d) => d.id === profile?.department_id);
+      const searchable = [
+        profile?.full_name,
+        profile?.position,
+        department?.name,
+        v.destination,
+        v.purpose,
+        v.status,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+
+      if (query && !searchable.includes(query)) return false;
+      if (vehicleStatus !== "all" && v.status !== vehicleStatus) return false;
+      if (vehicleDepartment !== "all" && profile?.department_id !== vehicleDepartment) return false;
+      if (vehicleFromDate && v.date_needed < vehicleFromDate) return false;
+      if (vehicleToDate && v.date_needed > vehicleToDate) return false;
+      return true;
+    });
+  }, [
+    vehicles,
+    users,
+    depts,
+    vehicleSearch,
+    vehicleStatus,
+    vehicleDepartment,
+    vehicleFromDate,
+    vehicleToDate,
+  ]);
+
+  const getPdfSignatureFn = useServerFn(getPdfSignature);
+
+  const downloadFilteredVehiclesPDF = () => {
+    if (filteredVehicles.length === 0) {
+      toast.error("No vehicle requests match the selected filters.");
+      return;
+    }
+    downloadWithPdfSignature(getPdfSignatureFn, (signature) =>
+      downloadVehicleRequestsPDF(
+        filteredVehicles.map((v) => ({
+          ...v,
+          requester: userMeta(v.user_id),
+        })),
+        signature,
+      ),
+    );
   };
 
   return (
@@ -850,8 +957,100 @@ function AdminPage() {
         </TabsContent>
 
         <TabsContent value="vehicles" className="space-y-3 pt-4">
+          <Card>
+            <CardContent className="grid gap-3 pt-6 md:grid-cols-2 xl:grid-cols-5">
+              <div className="xl:col-span-2">
+                <Label htmlFor="vehicle-search">Search requests</Label>
+                <Input
+                  id="vehicle-search"
+                  placeholder="Requester, department, destination or purpose"
+                  value={vehicleSearch}
+                  onChange={(e) => setVehicleSearch(e.target.value)}
+                />
+              </div>
+              <div>
+                <Label>Status</Label>
+                <Select value={vehicleStatus} onValueChange={setVehicleStatus}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All statuses</SelectItem>
+                    <SelectItem value="pending">Pending</SelectItem>
+                    <SelectItem value="approved">Approved</SelectItem>
+                    <SelectItem value="rejected">Rejected</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>Department</Label>
+                <Select value={vehicleDepartment} onValueChange={setVehicleDepartment}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All departments</SelectItem>
+                    {depts.map((d) => (
+                      <SelectItem key={d.id} value={d.id}>
+                        {d.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <Label htmlFor="vehicle-from-date">From</Label>
+                  <Input
+                    id="vehicle-from-date"
+                    type="date"
+                    value={vehicleFromDate}
+                    onChange={(e) => setVehicleFromDate(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="vehicle-to-date">To</Label>
+                  <Input
+                    id="vehicle-to-date"
+                    type="date"
+                    value={vehicleToDate}
+                    onChange={(e) => setVehicleToDate(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-end justify-between gap-2 md:col-span-2 xl:col-span-5">
+                <p className="text-sm text-muted-foreground">
+                  {filteredVehicles.length} of {vehicles.length} request
+                  {vehicles.length === 1 ? "" : "s"}
+                </p>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setVehicleSearch("");
+                      setVehicleStatus("all");
+                      setVehicleDepartment("all");
+                      setVehicleFromDate("");
+                      setVehicleToDate("");
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={downloadFilteredVehiclesPDF}
+                    disabled={filteredVehicles.length === 0}
+                  >
+                    <Download className="mr-1 h-4 w-4" />
+                    Download PDF
+                  </Button>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
           {(() => {
-            const pending = vehicles.filter((v) => v.status === "pending");
+            const pending = filteredVehicles.filter((v) => v.status === "pending");
             if (pending.length === 0) {
               return (
                 <Card>
@@ -907,7 +1106,7 @@ function AdminPage() {
           })()}
           <h3 className="mt-6 font-serif text-lg">All recent requests</h3>
           {(() => {
-            const decided = vehicles.filter((v) => v.status !== "pending");
+            const decided = filteredVehicles.filter((v) => v.status !== "pending");
             if (decided.length === 0) {
               return (
                 <Card>
@@ -1155,6 +1354,25 @@ function AdminPage() {
                         </label>
                       ))}
                     </div>
+                    <details open className="mt-3 rounded-md border p-3">
+                      <summary className="cursor-pointer text-sm font-medium">
+                        PDF signature role
+                      </summary>
+                      <p className="pt-2 text-xs text-muted-foreground">
+                        Choose one role for PDF signatures. Selecting one replaces the other.
+                      </p>
+                      <div className="flex flex-wrap gap-3 pt-2">
+                        {PDF_SIGNATURE_ROLES.map((r) => (
+                          <label key={r} className="flex items-center gap-2 text-sm">
+                            <Checkbox
+                              checked={nu.roles.includes(r)}
+                              onCheckedChange={() => toggleNewRole(r)}
+                            />
+                            {ROLE_LABEL[r]}
+                          </label>
+                        ))}
+                      </div>
+                    </details>
                     <details className="mt-3 rounded-md border p-3">
                       <summary className="cursor-pointer text-sm font-medium">
                         Finance administration
@@ -1298,6 +1516,32 @@ function AdminPage() {
                             </Button>
                           ))}
                         </div>
+                        <details open className="rounded-md border p-3">
+                          <summary className="cursor-pointer text-sm font-medium">
+                            PDF signature role
+                          </summary>
+                          <p className="pt-2 text-xs text-muted-foreground">
+                            Choose one role for PDF signatures. Selecting one replaces the other.
+                          </p>
+                          <div className="flex flex-wrap items-end gap-2 pt-2">
+                            {PDF_SIGNATURE_ROLES.map((r) => (
+                              <Button
+                                key={r}
+                                variant={userRoles.includes(r) ? "default" : "outline"}
+                                size="sm"
+                                onClick={() => toggleRole(u.id, r)}
+                                disabled={locked}
+                              >
+                                {userRoles.includes(r) ? (
+                                  <ShieldCheck className="mr-1 h-3.5 w-3.5" />
+                                ) : (
+                                  <ShieldOff className="mr-1 h-3.5 w-3.5" />
+                                )}
+                                {ROLE_LABEL[r]}
+                              </Button>
+                            ))}
+                          </div>
+                        </details>
                         <details className="rounded-md border p-3">
                           <summary className="cursor-pointer text-sm font-medium">
                             Finance administration
@@ -1581,7 +1825,7 @@ function VehicleApproveCard({
   onUpdate: (id: string, patch: Record<string, any>) => void;
   canEdit?: boolean;
 }) {
-  const getSecretaryNameFn = useServerFn(getDiocesanSecretaryName);
+  const getPdfSignatureFn = useServerFn(getPdfSignature);
   const [notes, setNotes] = useState("");
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({
@@ -1641,8 +1885,8 @@ function VehicleApproveCard({
                 size="sm"
                 variant="outline"
                 onClick={() =>
-                  downloadWithSecretaryName(getSecretaryNameFn, (name) =>
-                    downloadVehicleRequestPDF(v, userMeta(v.user_id), name),
+                  downloadWithPdfSignature(getPdfSignatureFn, (signature) =>
+                    downloadVehicleRequestPDF(v, userMeta(v.user_id), signature),
                   )
                 }
               >
@@ -1693,7 +1937,7 @@ function VehicleWeeklyApproveCard({
   onUpdate: (id: string, patch: Record<string, any>) => void;
   canEdit?: boolean;
 }) {
-  const getSecretaryNameFn = useServerFn(getDiocesanSecretaryName);
+  const getPdfSignatureFn = useServerFn(getPdfSignature);
   const [notes, setNotes] = useState("");
   const [expanded, setExpanded] = useState(false);
   const meta = userMeta(userId);
@@ -1759,8 +2003,8 @@ function VehicleWeeklyApproveCard({
             size="sm"
             variant="outline"
             onClick={() =>
-              downloadWithSecretaryName(getSecretaryNameFn, (name) =>
-                downloadWeeklyVehicleRequestPDF(items, meta, weekStart, name),
+              downloadWithPdfSignature(getPdfSignatureFn, (signature) =>
+                downloadWeeklyVehicleRequestPDF(items, meta, weekStart, signature),
               )
             }
           >
@@ -1823,7 +2067,7 @@ function VehicleWeeklyManageCard({
   onDecideBulk: (ids: string[], s: "approved" | "rejected", notes?: string) => void;
   canEdit?: boolean;
 }) {
-  const getSecretaryNameFn = useServerFn(getDiocesanSecretaryName);
+  const getPdfSignatureFn = useServerFn(getPdfSignature);
   const [expanded, setExpanded] = useState(false);
   const meta = userMeta(userId);
   const statuses = Array.from(new Set(items.map((i) => i.status)));
@@ -1874,8 +2118,8 @@ function VehicleWeeklyManageCard({
             size="sm"
             variant="outline"
             onClick={() =>
-              downloadWithSecretaryName(getSecretaryNameFn, (name) =>
-                downloadWeeklyVehicleRequestPDF(items, meta, weekStart, name),
+              downloadWithPdfSignature(getPdfSignatureFn, (signature) =>
+                downloadWeeklyVehicleRequestPDF(items, meta, weekStart, signature),
               )
             }
           >
@@ -1941,7 +2185,7 @@ function VehicleManageCard({
   onDecide: (id: string, s: "approved" | "rejected", notes?: string) => void;
   canEdit?: boolean;
 }) {
-  const getSecretaryNameFn = useServerFn(getDiocesanSecretaryName);
+  const getPdfSignatureFn = useServerFn(getPdfSignature);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({
     destination: v.destination,
@@ -2013,8 +2257,8 @@ function VehicleManageCard({
               size="sm"
               variant="outline"
               onClick={() =>
-                downloadWithSecretaryName(getSecretaryNameFn, (name) =>
-                  downloadVehicleRequestPDF(v, userMeta(v.user_id), name),
+                downloadWithPdfSignature(getPdfSignatureFn, (signature) =>
+                  downloadVehicleRequestPDF(v, userMeta(v.user_id), signature),
                 )
               }
             >
@@ -2116,7 +2360,7 @@ function WorkPlanReadCard({
   canEdit?: boolean;
 }) {
   const { user, isProtectedSuperAdmin } = useAuth();
-  const getSecretaryNameFn = useServerFn(getDiocesanSecretaryName);
+  const getPdfSignatureFn = useServerFn(getPdfSignature);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<any[] | null>(null);
   const [editing, setEditing] = useState(false);
@@ -2225,7 +2469,7 @@ function WorkPlanReadCard({
     const hod = users.find((u) => u.id === plan.user_id);
     const dept = depts.find((d) => d.id === (plan.department_id ?? hod?.department_id));
     try {
-      const diocesanSecretaryName = await getSecretaryNameFn();
+      const pdfSignature = await getPdfSignatureFn();
       downloadWorkPlanPDF({
         weekStartDate: plan.week_start_date,
         status: plan.status,
@@ -2234,7 +2478,7 @@ function WorkPlanReadCard({
         hodName: hod?.full_name ?? plan.signature ?? userName(plan.user_id),
         hodPosition: hod?.position ?? null,
         departmentName: dept?.name ?? "—",
-        diocesanSecretaryName,
+        pdfSignature,
         items: (loaded ?? []).map((it: any) => ({
           activity_date: it.activity_date,
           activity: it.activity,
