@@ -756,7 +756,7 @@ function Dashboard() {
                 className="flex w-full max-w-full flex-col gap-1.5 overflow-hidden rounded-lg border border-border bg-card px-3 py-2 text-sm transition-colors hover:bg-muted/80 sm:flex-row sm:items-start sm:justify-between sm:gap-3"
               >
                 <div className="min-w-0 flex-1">
-                  <p className="wrap-break-word [overflow-wrap:anywhere]">
+                  <p className="wrap:anywhere">
                     <span className="font-semibold text-foreground">{s.user}</span> · {s.label}
                   </p>
                   <p className="text-xs text-muted-foreground">{format(new Date(s.when), "PPp")}</p>
@@ -775,7 +775,7 @@ function Dashboard() {
 
       {/* Leadership */}
       {(isHod || isSuperAdmin) && (
-        <Card className="bg-gradient-to-br from-primary/[0.08] to-accent/[0.08]">
+        <Card className="bg-linear-to-br from-primary/8 to-accent/8">
           <CardHeader>
             <CardTitle className="font-serif text-primary">Leadership</CardTitle>
             <CardDescription>
