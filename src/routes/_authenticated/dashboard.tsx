@@ -80,7 +80,7 @@ interface DriverAssignment {
 }
 
 function Dashboard() {
-  const { profile, user, isSuperAdmin, isHod, isDriver } = useAuth();
+  const { profile, user, isSuperAdmin, isAdministrator, isHod, isDriver } = useAuth();
   const [stats, setStats] = useState<Stats | null>(null);
   const [dept, setDept] = useState<string | null>(null);
   const [feed, setFeed] = useState<Submission[]>([]);
@@ -215,7 +215,10 @@ function Dashboard() {
   }, [user, profile?.department_id, isSuperAdmin]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || (!isAdministrator && !isSuperAdmin)) {
+      setVehiclesOut([]);
+      return;
+    }
     let cancelled = false;
     const load = async () => {
       const { data, error } = await supabase.rpc("get_vehicles_out_now" as any);
@@ -238,10 +241,17 @@ function Dashboard() {
       cancelled = true;
       clearInterval(iv);
     };
-  }, [user]);
+  }, [user, isAdministrator, isSuperAdmin]);
 
   useEffect(() => {
-    if (!user || !isDriver || !profile?.full_name) {
+    const canViewAssignments = isDriver || isHod;
+    const hasAssignmentTarget =
+      (isHod && !!profile?.department_id) || (isDriver && !!profile?.full_name);
+    if (
+      !user ||
+      !canViewAssignments ||
+      !hasAssignmentTarget
+    ) {
       setDriverAssignments([]);
       return;
     }
@@ -249,12 +259,18 @@ function Dashboard() {
     let cancelled = false;
     const weekStart = format(startOfWeek(new Date(), { weekStartsOn: 1 }), "yyyy-MM-dd");
     const loadAssignments = async () => {
-      const { data, error } = await supabase
+      let query = supabase
         .from("vehicle_requests")
         .select("id,date_needed,time_from,time_to,destination,assigned_vehicle")
-        .eq("week_start_date", weekStart)
-        .eq("assigned_driver", profile.full_name)
-        .order("date_needed", { ascending: true });
+        .eq("week_start_date", weekStart);
+
+      if (isHod && profile?.department_id) {
+        query = query.eq("department_id", profile.department_id);
+      } else if (isDriver && profile?.full_name) {
+        query = query.eq("assigned_driver", profile.full_name);
+      }
+
+      const { data, error } = await query.order("date_needed", { ascending: true });
 
       if (cancelled) return;
       if (error) {
@@ -278,7 +294,7 @@ function Dashboard() {
       cancelled = true;
       supabase.removeChannel(channel);
     };
-  }, [user, isDriver, profile?.full_name]);
+  }, [user, isDriver, isHod, profile?.full_name, profile?.department_id]);
 
   const weekLabel = format(startOfWeek(new Date(), { weekStartsOn: 1 }), "MMMM d, yyyy");
 
@@ -335,7 +351,7 @@ function Dashboard() {
 
   const dashboardBody = (
     <div className="space-y-6">
-      {
+      {(isAdministrator || isSuperAdmin) && (
         <Card className="border-2 border-primary/60 shadow-lg overflow-hidden w-full md:w-1/2">
           <CardHeader className="bg-primary/5 py-3">
             <CardTitle className="font-serif flex items-center gap-3 text-xl md:text-2xl">
@@ -383,9 +399,9 @@ function Dashboard() {
             )}
           </CardContent>
         </Card>
-      }
+      )}
 
-      {isDriver && driverAssignments.length > 0 && (
+      {(isDriver || isHod) && driverAssignments.length > 0 && (
         <Card
           className="relative overflow-hidden border-2 border-accent/70 bg-linear-to-br from-accent/15 via-card to-primary/10 shadow-lg"
           style={{ animation: "driver-assignment-pulse 2.4s ease-in-out infinite" }}
@@ -402,8 +418,9 @@ function Dashboard() {
                   Vehicle assignment for this week
                 </CardTitle>
                 <CardDescription className="font-medium text-foreground/80">
-                  Your assigned {driverAssignments.length === 1 ? "vehicle" : "vehicles"} for this
-                  week's trips.
+                  {isHod && !isDriver
+                    ? `Vehicle assignments for your department's ${driverAssignments.length === 1 ? "trip" : "trips"} this week.`
+                    : `Your assigned ${driverAssignments.length === 1 ? "vehicle" : "vehicles"} for this week's trips.`}
                 </CardDescription>
               </div>
             </div>
