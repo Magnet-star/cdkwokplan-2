@@ -22,6 +22,7 @@ import {
 } from "@/lib/vehicle-request-pdf";
 import { downloadDSWeeklyVehicleRequestsPDF, buildDSWeeklyVehicleRequestsPDF, type DSWeeklyVRRow } from "@/lib/weekly-ds-vehicle-pdf";
 import { getPdfSignature } from "@/lib/diocesan-secretary.functions";
+import { sendSmsMessage } from "@/lib/integrations.functions";
 import type { PdfSignature } from "@/lib/pdf-signature";
 
 async function downloadWithPdfSignature(
@@ -535,7 +536,8 @@ function weekLabel(weekStartISO: string) {
 }
 
 interface FleetVehicle { id: string; registration: string; make_model: string | null }
-interface DriverOption { id: string; full_name: string }
+interface DriverOption { id: string; full_name: string; phone: string | null }
+interface HodOption { id: string; full_name: string; phone: string | null }
 
 function DSWeeklyVehicleRequestsView() {
   const { isSuperAdmin } = useAuth();
@@ -544,6 +546,8 @@ function DSWeeklyVehicleRequestsView() {
   const [departments, setDepartments] = useState<Record<string, string>>({});
   const [vehicles, setVehicles] = useState<FleetVehicle[]>([]);
   const [drivers, setDrivers] = useState<DriverOption[]>([]);
+  const [hods, setHods] = useState<Record<string, HodOption>>({});
+  const [departmentHodIds, setDepartmentHodIds] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [prepare, setPrepare] = useState<{ weekStart: string; weekEnd: string; items: DSRow[]; existingPath?: string } | null>(null);
   const [savedRefresh, setSavedRefresh] = useState(0);
@@ -565,7 +569,7 @@ function DSWeeklyVehicleRequestsView() {
       try {
         const [vr, deptsResult, vehResult, driverRolesResult] = await Promise.all([
           fetchAllVehicleRequests(),
-          supabase.from("departments").select("id,name"),
+          supabase.from("departments").select("id,name,hod_id"),
           supabase.from("vehicles").select("id,registration,make_model").eq("active", true).order("registration"),
           supabase.from("user_roles").select("user_id").eq("role", "driver"),
         ]);
@@ -575,19 +579,34 @@ function DSWeeklyVehicleRequestsView() {
 
         setRows(vr);
         const map: Record<string, string> = {};
-        ((deptsResult.data ?? []) as { id: string; name: string }[]).forEach((d) => { map[d.id] = d.name; });
+        const hodMap: Record<string, string> = {};
+        ((deptsResult.data ?? []) as { id: string; name: string; hod_id: string | null }[]).forEach((d) => {
+          map[d.id] = d.name;
+          if (d.hod_id) hodMap[d.id] = d.hod_id;
+        });
         setDepartments(map);
+        setDepartmentHodIds(hodMap);
         setVehicles((vehResult.data as FleetVehicle[]) ?? []);
         const driverIds = ((driverRolesResult.data ?? []) as { user_id: string }[]).map((r) => r.user_id);
-        if (driverIds.length > 0) {
+        const profileIds = Array.from(new Set([...driverIds, ...Object.values(hodMap)]));
+        if (profileIds.length > 0) {
           const { data: dProfiles, error } = await supabase
             .from("profiles")
-            .select("id,full_name")
-            .in("id", driverIds)
+            .select("id,full_name,phone")
+            .in("id", profileIds)
             .order("full_name");
           if (error) throw error;
-          setDrivers((dProfiles as DriverOption[]) ?? []);
-        } else setDrivers([]);
+          const profiles = (dProfiles as DriverOption[]) ?? [];
+          setDrivers(profiles.filter((p) => driverIds.includes(p.id)));
+          const hodProfiles: Record<string, HodOption> = {};
+          profiles.forEach((p) => {
+            if (Object.values(hodMap).includes(p.id)) hodProfiles[p.id] = p;
+          });
+          setHods(hodProfiles);
+        } else {
+          setDrivers([]);
+          setHods({});
+        }
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "Failed to load vehicle requests");
       } finally {
@@ -1060,6 +1079,8 @@ function DSWeeklyVehicleRequestsView() {
         departments={departments}
         vehicles={vehicles}
         drivers={drivers}
+        hods={hods}
+        departmentHodIds={departmentHodIds}
         existingPath={prepare?.existingPath}
         onUploaded={() => setSavedRefresh((n) => n + 1)}
       />
@@ -1129,6 +1150,8 @@ function PrepareWeeklyPdfDialog({
   departments,
   vehicles,
   drivers,
+  hods,
+  departmentHodIds,
   existingPath,
   onUploaded,
 }: {
@@ -1140,24 +1163,37 @@ function PrepareWeeklyPdfDialog({
   departments: Record<string, string>;
   vehicles: FleetVehicle[];
   drivers: DriverOption[];
+  hods: Record<string, HodOption>;
+  departmentHodIds: Record<string, string>;
   existingPath?: string;
   onUploaded?: () => void;
 }) {
   const getPdfSignatureFn = useServerFn(getPdfSignature);
+  const sendSmsFn = useServerFn(sendSmsMessage);
   const [assignments, setAssignments] = useState<Record<string, { vehicle: string; driver: string }>>({});
+  const [smsPhones, setSmsPhones] = useState<Record<string, { driver: string; hod: string }>>({});
+  const [smsMessages, setSmsMessages] = useState<Record<string, string>>({});
+  const [smsSending, setSmsSending] = useState<Record<string, boolean>>({});
   const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     const initial: Record<string, { vehicle: string; driver: string }> = {};
+    const phones: Record<string, { driver: string; hod: string }> = {};
     for (const r of items) {
+      const driver = drivers.find((d) => d.full_name === r.assigned_driver);
+      const hodId = departmentHodIds[r.department_id ?? ""];
+      const hod = hodId ? hods[hodId] : undefined;
       initial[r.id] = {
         vehicle: r.assigned_vehicle ?? "",
         driver: r.assigned_driver ?? "",
       };
+      phones[r.id] = { driver: driver?.phone ?? "", hod: hod?.phone ?? "" };
     }
     setAssignments(initial);
-  }, [open, weekStart, items]);
+    setSmsPhones(phones);
+    setSmsMessages({});
+  }, [open, weekStart, items, drivers, hods, departmentHodIds]);
 
 
 
@@ -1173,6 +1209,42 @@ function PrepareWeeklyPdfDialog({
 
   const setField = (id: string, field: "vehicle" | "driver", value: string) =>
     setAssignments((a) => ({ ...a, [id]: { vehicle: a[id]?.vehicle ?? "", driver: a[id]?.driver ?? "", [field]: value } }));
+
+  const setDriverField = (id: string, value: string) => {
+    setField(id, "driver", value);
+    const driver = drivers.find((d) => d.full_name === value);
+    setSmsPhones((phones) => ({
+      ...phones,
+      [id]: { driver: driver?.phone ?? "", hod: phones[id]?.hod ?? "" },
+    }));
+  };
+
+  const getSmsMessage = (r: DSRow) => {
+    const custom = smsMessages[r.id]?.trim();
+    if (custom) return custom;
+    const { start, end } = splitRoute(r.destination);
+    const assignment = assignments[r.id];
+    return `Vehicle assignment: ${assignment?.vehicle || "vehicle to be confirmed"}, driver ${assignment?.driver || "to be confirmed"}, trip ${format(parseISO(r.date_needed), "EEE, MMM d")} ${start ? `${start} to ` : ""}${end}.`;
+  };
+
+  const sendSms = async (r: DSRow, recipient: "driver" | "hod") => {
+    const phone = smsPhones[r.id]?.[recipient]?.trim();
+    if (!phone) {
+      toast.error(`Enter a phone number for the ${recipient === "hod" ? "HOD" : "driver"}.`);
+      return;
+    }
+    const key = `${r.id}:${recipient}`;
+    setSmsSending((state) => ({ ...state, [key]: true }));
+    try {
+      const res = await sendSmsFn({ data: { phone, body: getSmsMessage(r) } });
+      if (res.ok) toast.success(`${recipient === "hod" ? "HOD" : "Driver"}: ${res.message}`);
+      else toast.error(res.message);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to send SMS");
+    } finally {
+      setSmsSending((state) => ({ ...state, [key]: false }));
+    }
+  };
 
   const handleDownload = async () => {
     const rows: DSWeeklyVRRow[] = sorted.map((r) => {
@@ -1250,6 +1322,9 @@ function PrepareWeeklyPdfDialog({
         <div className="space-y-3 py-2">
           {sorted.map((r) => {
             const { start, end } = splitRoute(r.destination);
+            const hodId = departmentHodIds[r.department_id ?? ""];
+            const hod = hodId ? hods[hodId] : undefined;
+            const selectedDriver = drivers.find((d) => d.full_name === assignments[r.id]?.driver);
             return (
               <div key={r.id} className="rounded-md border border-border p-3">
                 <p className="text-sm font-medium">
@@ -1280,7 +1355,7 @@ function PrepareWeeklyPdfDialog({
                     <Label className="text-xs">Driver</Label>
                     <Select
                       value={assignments[r.id]?.driver ?? ""}
-                      onValueChange={(v) => setField(r.id, "driver", v === "__none__" ? "" : v)}
+                      onValueChange={(v) => setDriverField(r.id, v === "__none__" ? "" : v)}
                     >
                       <SelectTrigger><SelectValue placeholder="Select driver" /></SelectTrigger>
                       <SelectContent>
@@ -1290,6 +1365,63 @@ function PrepareWeeklyPdfDialog({
                         ))}
                       </SelectContent>
                     </Select>
+                  </div>
+                </div>
+                <div className="mt-3 space-y-2 rounded-md bg-muted/40 p-3">
+                  <Label className="text-xs">Custom SMS message (optional)</Label>
+                  <Textarea
+                    rows={2}
+                    value={smsMessages[r.id] ?? ""}
+                    onChange={(e) => setSmsMessages((messages) => ({ ...messages, [r.id]: e.target.value }))}
+                    placeholder={getSmsMessage(r)}
+                  />
+                  <div className="grid gap-2 md:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label className="text-xs">Driver phone{selectedDriver?.phone ? "" : " (enter if missing)"}</Label>
+                      <div className="flex gap-2">
+                        <Input
+                          value={smsPhones[r.id]?.driver ?? ""}
+                          onChange={(e) => setSmsPhones((phones) => ({
+                            ...phones,
+                            [r.id]: { driver: e.target.value, hod: phones[r.id]?.hod ?? "" },
+                          }))}
+                          placeholder="07XX XXX XXX"
+                          inputMode="tel"
+                          disabled={!assignments[r.id]?.driver}
+                        />
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={!assignments[r.id]?.driver || !smsPhones[r.id]?.driver?.trim() || smsSending[`${r.id}:driver`]}
+                          onClick={() => sendSms(r, "driver")}
+                        >
+                          {smsSending[`${r.id}:driver`] ? "Sending…" : "Send to driver"}
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">HOD phone{hod?.phone ? "" : " (enter if missing)"}</Label>
+                      <div className="flex gap-2">
+                        <Input
+                          value={smsPhones[r.id]?.hod ?? ""}
+                          onChange={(e) => setSmsPhones((phones) => ({
+                            ...phones,
+                            [r.id]: { driver: phones[r.id]?.driver ?? "", hod: e.target.value },
+                          }))}
+                          placeholder="07XX XXX XXX"
+                          inputMode="tel"
+                          disabled={!hod}
+                        />
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={!hod || !smsPhones[r.id]?.hod?.trim() || smsSending[`${r.id}:hod`]}
+                          onClick={() => sendSms(r, "hod")}
+                        >
+                          {smsSending[`${r.id}:hod`] ? "Sending…" : "Send to HOD"}
+                        </Button>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>

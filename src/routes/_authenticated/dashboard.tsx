@@ -247,11 +247,7 @@ function Dashboard() {
     const canViewAssignments = isDriver || isHod;
     const hasAssignmentTarget =
       (isHod && !!profile?.department_id) || (isDriver && !!profile?.full_name);
-    if (
-      !user ||
-      !canViewAssignments ||
-      !hasAssignmentTarget
-    ) {
+    if (!user || !canViewAssignments || !hasAssignmentTarget) {
       setDriverAssignments([]);
       return;
     }
@@ -351,8 +347,29 @@ function Dashboard() {
 
   const dashboardBody = (
     <div className="space-y-6">
+      {/* Welcome */}
+      <div className="overflow-hidden rounded-xl bg-primary p-5 text-white shadow-md">
+        <p className="text-sm font-bold text-white">Welcome back</p>
+        <h1
+          className="wrap-break-word text-3xl font-bold text-white md:text-4xl"
+          style={{ color: "#ffffff" }}
+        >
+          {profile?.full_name ?? "Friend"}
+        </h1>
+        <p className="mt-1 wrap-break-word text-sm font-bold text-white">
+          {dept ? (
+            <>
+              Department: <span className="font-bold text-white">{dept}</span> ·{" "}
+            </>
+          ) : (
+            "No department assigned yet · "
+          )}
+          Week of {weekLabel}
+        </p>
+      </div>
+
       {(isAdministrator || isSuperAdmin) && (
-        <Card className="border-2 border-primary/60 shadow-lg overflow-hidden w-full md:w-1/2">
+        <Card className="border-2 border-primary/60 shadow-lg overflow-hidden w-full md:w-full">
           <CardHeader className="bg-primary/5 py-3">
             <CardTitle className="font-serif flex items-center gap-3 text-xl md:text-2xl">
               <Truck className="h-6 w-6" />
@@ -658,27 +675,6 @@ function Dashboard() {
         </DialogContent>
       </Dialog>
 
-      {/* Welcome */}
-      <div className="overflow-hidden rounded-xl bg-primary p-5 text-white shadow-md">
-        <p className="text-sm font-bold text-white">Welcome back</p>
-        <h1
-          className="wrap-break-word text-3xl font-bold text-white md:text-4xl"
-          style={{ color: "#ffffff" }}
-        >
-          {profile?.full_name ?? "Friend"}
-        </h1>
-        <p className="mt-1 wrap-break-word text-sm font-bold text-white">
-          {dept ? (
-            <>
-              Department: <span className="font-bold text-white">{dept}</span> ·{" "}
-            </>
-          ) : (
-            "No department assigned yet · "
-          )}
-          Week of {weekLabel}
-        </p>
-      </div>
-
       {/* Stats Grid */}
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
         <StatCard
@@ -826,7 +822,7 @@ function Dashboard() {
   );
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 overflow-hidden">
+    <div className="mx-auto max-w-6xl lg:max-w-4xl 2xl:max-w-6xl space-y-6 overflow-hidden">
       {isSuperAdmin ? (
         <Tabs defaultValue="overview">
           <TabsList className="h-auto flex-wrap justify-start">

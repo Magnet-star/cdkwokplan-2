@@ -56,6 +56,7 @@ import { TimeGroupedList } from "@/components/TimeGroupedList";
 import { StorageUsagePanel } from "@/components/StorageUsagePanel";
 import { UsersLogPanel } from "@/components/UsersLogPanel";
 import { SmsTrackerPanel } from "@/components/SmsTrackerPanel";
+import { SmsAdmin } from "@/components/SmsAdmin";
 
 export const Route = createFileRoute("/_authenticated/admin")({
   validateSearch: (search: Record<string, unknown>) => ({
@@ -675,6 +676,14 @@ function AdminPage() {
           )}
           {isSuperAdmin && (
             <TabsTrigger
+              value="smsSettings"
+              className="h-auto min-h-9 whitespace-normal wrap-break-word px-2 py-2 text-center text-xs leading-tight sm:text-sm"
+            >
+              SMS settings
+            </TabsTrigger>
+          )}
+          {isSuperAdmin && (
+            <TabsTrigger
               value="sms"
               className="h-auto min-h-9 whitespace-normal wrap-break-word px-2 py-2 text-center text-xs leading-tight sm:text-sm"
             >
@@ -696,7 +705,11 @@ function AdminPage() {
             <UsersLogPanel />
           </TabsContent>
         )}
-
+        {isSuperAdmin && (
+          <TabsContent value="smsSettings" className="space-y-3 pt-4">
+            <SmsAdmin />
+          </TabsContent>
+        )}
         {isSuperAdmin && (
           <TabsContent value="sms" className="space-y-3 pt-4">
             <SmsTrackerPanel />
