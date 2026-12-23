@@ -49,7 +49,11 @@ export function SmsAdmin() {
 
   useEffect(() => {
     const loadSmsSettings = async () => {
-      const { data: sms_m }: { data: any } = await supabase.from("sms_messages").select("*");
+      const { data: sms_m }: { data: any } = await supabase
+        .from("sms_messages")
+        .select("id, created_at, recipient, status, error")
+        .order("created_at", { ascending: false })
+        .limit(10);
       const { data: i_s }: { data: any } = await supabase
         .from("integration_settings")
         .select("values")
@@ -238,7 +242,7 @@ export function SmsAdmin() {
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground">
-                The wording of real thank-you messages is edited when sending real-time sms.
+                The wording of messages is edited when sending real-time sms.
               </p>
             </CardContent>
           </Card>
